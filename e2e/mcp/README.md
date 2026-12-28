@@ -47,11 +47,10 @@ different build on purpose, set `E2E_INSTALL_CHECK=false`. It's skipped when
 ### Before a full run: restart Live
 
 Quit Live completely and reopen it (or leave it closed — the tests open it)
-before running the whole suite. Every Set load leaves about 0.8 MB on Live's V8
-heap that is never freed, and a full run loads a Set about 2,000 times. On a
-Live that has already been through a run, that ends in a V8 out-of-memory crash
-part-way through. See
-[performance.md](../../dev/live-api/performance.md#v8-heap-grows-per-set-load).
+before running the whole suite. Max leaks some V8 memory with every Set load,
+and a full run loads a Set about 2,000 times. On a Live that has already been
+through a run, that can end in a V8 out-of-memory crash part-way through. See
+[v8-heap-leak.md](../../dev/live-api/v8-heap-leak.md).
 
 On Windows an Analog in the test Set made Live grow about 10 MB per load, and a
 full run crashed Live even from a fresh start. It was swapped for a Drift, which

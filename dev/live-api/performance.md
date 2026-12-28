@@ -130,15 +130,13 @@ The rest is Max's or Live's own allocation.
 
 ### V8 heap grows per Set load
 
-Loading a Set with the device in it adds about **0.8 MB** to the V8 heap, and
-nothing gives it back: 20 loads with no tool calls took it from 59.5 to 75.6 MB.
-Max's `v8` objects share one isolate, and the heap a device built is not freed
-when its Set closes. Whether our code holds it or Max does is not known.
+Max never frees a closed `v8` object's globals, so each Set load used to leave
+about 0.7 MB of our script in V8's heap until Live crashed. The device script
+now lets go of itself when it closes, but Max still leaks a little for every
+`v8` object. Restart Live before a full e2e run (`e2e/mcp/README.md`).
 
-This is what kills Live with a V8 `FatalProcessOutOfMemory`, seen in
-`Object.defineProperty` while the device was loading: 12.4.5 after 2.5 days of
-eval runs, and 12.4.16 after about 2,500 Set loads across e2e runs. So restart
-Live before a full e2e run (`e2e/mcp/README.md`).
+[v8-heap-leak.md](v8-heap-leak.md) has the cause, the workaround, the
+measurements and how to reproduce it.
 
 ### Live's own memory per Set load (Windows)
 
@@ -160,7 +158,8 @@ starting each run from a fresh Live:
 
 Every other device in that Set added 1 MB or less per load. So a Max device
 costs about 0.4 MB per load, and Producer Pal about 0.9 MB more: the heap growth
-above. Analog was swapped out of the e2e test Set for this.
+above, before its workaround. Analog was swapped out of the e2e test Set for
+this.
 
 Even so, a full e2e run (about 3 hours) still crashed Live once, about 2.5 hours
 in, partway through a Set load with Live at 4.5 GB and no crash dump. The
