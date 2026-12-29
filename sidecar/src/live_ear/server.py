@@ -11,13 +11,17 @@ schemas) combining:
 
 from __future__ import annotations
 
+import functools
+import inspect
 import json
-from typing import Any
+from typing import Any, Callable
 
 try:
     from mcp.server import MCPServer
 except ImportError:  # pragma: no cover - compatibility with mcp 1.x
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
+
+from mcp.types import CallToolResult, TextContent
 
 from .audio_capture import AudioCaptureBridge
 from .cache import SessionCache
@@ -46,6 +50,39 @@ Workflow guidelines:
 """
 
 
+def _tool_error(exc: Exception) -> CallToolResult:
+    """Return an explicit MCP error result so clients see the real message instead of a generic wrapper."""
+    message = str(exc).strip() or exc.__class__.__name__
+    return CallToolResult(
+        content=[TextContent(type="text", text=message)],
+        isError=True,
+    )
+
+
+def _register_safe_tool(mcp: MCPServer) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Decorator that registers an async MCP tool and surfaces detailed exceptions to the client."""
+    tool_kwargs: dict[str, Any] = {}
+    if "structured_output" in inspect.signature(mcp.tool).parameters:
+        tool_kwargs["structured_output"] = False
+
+    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        async def wrapped(*args: Any, **kwargs: Any) -> str | CallToolResult:
+            try:
+                return await fn(*args, **kwargs)
+            except Exception as exc:
+                return _tool_error(exc)
+
+        # Keep return annotation compatible with MCPServer/FastMCP schema inspection.
+        wrapped.__annotations__ = {
+            **getattr(fn, "__annotations__", {}),
+            "return": str | CallToolResult,
+        }
+        return mcp.tool(**tool_kwargs)(wrapped)
+
+    return decorator
+
+
 class LiveEarContext:
     """Shared stateful services for a LiveEar MCP server instance."""
 
@@ -70,8 +107,9 @@ def create_server(ctx: LiveEarContext | None = None) -> tuple[MCPServer, LiveEar
     """Create and configure the LiveEar MCP server."""
     state = ctx or LiveEarContext()
     mcp = MCPServer("live-ear", instructions=_INSTRUCTIONS)
+    safe_tool = _register_safe_tool(mcp)
 
-    @mcp.tool()
+    @safe_tool
     async def live_status() -> str:
         """Check connection to Producer Pal, LiveEar Audio Tap, cache stats, and local DSP engines."""
         ppal_ok = False
@@ -94,7 +132,7 @@ def create_server(ctx: LiveEarContext | None = None) -> tuple[MCPServer, LiveEar
             indent=2,
         )
 
-    @mcp.tool()
+    @safe_tool
     async def live_blueprint(
         scope: str = "focused",
         track_path: str | None = None,
@@ -139,7 +177,7 @@ def create_server(ctx: LiveEarContext | None = None) -> tuple[MCPServer, LiveEar
         )
         return bp.markdown + footer
 
-    @mcp.tool()
+    @safe_tool
     async def live_device_params(
         device_path: str,
         param_search: str | None = None,
@@ -155,14 +193,14 @@ def create_server(ctx: LiveEarContext | None = None) -> tuple[MCPServer, LiveEar
         )
         return prune_device_params(dev, search=param_search, max_params=max_params)
 
-    @mcp.tool()
+    @safe_tool
     async def live_tools() -> str:
         """List available upstream Producer Pal tool names (compact directory for `live_call`)."""
         tools = await state.ppal.list_tools()
         lines = [f"- `{t['name']}`: {t.get('title', '')}" for t in tools if isinstance(t, dict)]
         return "\n".join(lines) if lines else "No upstream tools returned."
 
-    @mcp.tool()
+    @safe_tool
     async def live_call(
         tool_name: str,
         arguments: dict[str, Any] | None = None,
@@ -187,7 +225,7 @@ def create_server(ctx: LiveEarContext | None = None) -> tuple[MCPServer, LiveEar
             payload["warnings"] = resp.warnings
         return json.dumps(payload, separators=(",", ":"))
 
-    @mcp.tool()
+    @safe_tool
     async def capture_audio(
         backend: str = "auto",
         bars: float | None = None,
@@ -243,7 +281,7 @@ def create_server(ctx: LiveEarContext | None = None) -> tuple[MCPServer, LiveEar
 
         return json.dumps(res.to_dict(), indent=2)
 
-    @mcp.tool()
+    @safe_tool
     async def analyze_audio_file(
         file_path: str,
         output_format: str = "markdown",
@@ -254,7 +292,7 @@ def create_server(ctx: LiveEarContext | None = None) -> tuple[MCPServer, LiveEar
             return json.dumps(report.to_dict(), indent=2)
         return report.to_markdown()
 
-    @mcp.tool()
+    @safe_tool
     async def inspect_mix(
         question: str = "Critique loudness, tonal balance, low-end phase, and mix clarity.",
         audio_path: str | None = None,
@@ -290,7 +328,7 @@ def create_server(ctx: LiveEarContext | None = None) -> tuple[MCPServer, LiveEar
             return json.dumps(critique, indent=2)
         return brief["brief_markdown"]
 
-    @mcp.tool()
+    @safe_tool
     async def audio_to_midi(
         file_path: str,
         bpm: float | None = None,
@@ -323,7 +361,7 @@ def create_server(ctx: LiveEarContext | None = None) -> tuple[MCPServer, LiveEar
             result["created_clip"] = created.result
         return json.dumps(result, indent=2)
 
-    @mcp.tool()
+    @safe_tool
     async def separate_audio_stems(
         file_path: str,
         model: str = "htdemucs",

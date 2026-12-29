@@ -128,3 +128,45 @@ async def test_fusion_build_mix_brief_and_server_tools(tmp_path: Path) -> None:
 
     await capture.aclose()
     await ppal.aclose()
+
+
+@pytest.mark.asyncio
+async def test_mcp_tools_surface_detailed_errors_to_client(tmp_path: Path) -> None:
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused", request=request)
+
+    settings = Settings(ppal_base_url="http://127.0.0.1:3350", capture_dir=tmp_path)
+    ppal = ProducerPalClient(
+        settings=settings,
+        http_client=httpx.AsyncClient(base_url=settings.ppal_base_url, transport=httpx.MockTransport(failing_handler)),
+    )
+    capture = AudioCaptureBridge(
+        ppal,
+        settings=settings,
+        tap_client=httpx.AsyncClient(base_url=settings.audio_tap_url, transport=httpx.MockTransport(failing_handler)),
+    )
+    mcp, _ = create_server(LiveEarContext(settings=settings, ppal=ppal, capture=capture))
+
+    bp_err = await mcp.call_tool("live_blueprint", {})
+    assert bp_err.is_error is True
+    assert "Cannot reach Producer Pal at http://127.0.0.1:3350" in bp_err.content[0].text
+    assert "Error executing tool" not in bp_err.content[0].text
+
+    dev_err = await mcp.call_tool("live_device_params", {"device_path": "t0/d0"})
+    assert dev_err.is_error is True
+    assert "Cannot reach Producer Pal" in dev_err.content[0].text
+
+    call_err = await mcp.call_tool("live_call", {"tool_name": "ppal-read-live-set"})
+    assert call_err.is_error is True
+    assert "Cannot reach Producer Pal" in call_err.content[0].text
+
+    dsp_err = await mcp.call_tool("analyze_audio_file", {"file_path": str(tmp_path / "missing.wav")})
+    assert dsp_err.is_error is True
+    assert "Audio file not found" in dsp_err.content[0].text
+
+    cap_err = await mcp.call_tool("capture_audio", {"backend": "m4l_tap", "duration_ms": 1000})
+    assert cap_err.is_error is True
+    assert "Cannot reach LiveEar_Audio_Tap.amxd" in cap_err.content[0].text
+
+    await capture.aclose()
+    await ppal.aclose()

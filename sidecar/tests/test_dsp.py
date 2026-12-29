@@ -105,3 +105,24 @@ def test_capabilities_and_optional_transcribe_graceful_fallback(tmp_path: Path) 
         res = transcribe_audio_to_midi(wav_path)
         assert res["ok"] is False
         assert "basic-pitch" in res["error"]
+        assert "transcribe-onnx" in res["error"]
+
+
+def test_bpm_falls_back_to_scipy_when_librosa_subprocess_crashes(monkeypatch) -> None:
+    import subprocess
+    from live_ear import dsp
+
+    sr = 44100
+    t = np.arange(sr * 4) / sr
+    pulsed = np.sin(2 * np.pi * 220.0 * t) * np.exp(-(t % 0.5) * 14.0)
+
+    monkeypatch.setattr(dsp, "_has_module", lambda name: name == "librosa")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], returncode=-11, stdout="", stderr="Segmentation fault"),
+    )
+
+    bpm = dsp._estimate_bpm(pulsed, sr)
+    assert bpm is not None
+    assert abs(bpm - 120.0) < 4.0

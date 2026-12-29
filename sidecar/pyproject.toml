@@ -22,6 +22,16 @@ analysis = [
     "pyloudnorm>=0.1.1",
     "soundfile>=0.12.1",
 ]
+# macOS Apple Silicon / Python 3.12+ ONNX path (no legacy tensorflow-macos):
+#   pip install ".[transcribe-onnx]" && pip install --no-deps basic-pitch==0.4.0
+transcribe-onnx = [
+    "onnxruntime>=1.18.0",
+    "librosa>=0.10.2",
+    "mir_eval>=0.7",
+    "pretty_midi>=0.2.10",
+    "resampy>=0.4.3",
+    "scikit-learn>=1.4.0",
+]
 transcribe = [
     "basic-pitch>=0.3.0",
 ]

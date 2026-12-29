@@ -12,6 +12,7 @@ import importlib.util
 import math
 import subprocess
 import sys
+import tempfile
 import wave
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -348,18 +349,47 @@ def _spectral_metrics(mono: np.ndarray, sr: int) -> tuple[float, float, dict[str
     return round(centroid, 1), round(rolloff, 1), rel_bands
 
 
-def _estimate_bpm(mono: np.ndarray, sr: int) -> float | None:
-    """Estimate tempo via spectral-flux onset envelope + autocorrelation."""
-    if len(mono) < sr * 2:
-        return None
+def _estimate_bpm_librosa_subprocess(mono: np.ndarray, sr: int, timeout_s: float = 25.0) -> float | None:
+    """Run librosa.beat.beat_track in an isolated subprocess.
 
-    if importlib.util.find_spec("librosa") is not None:
-        import librosa  # type: ignore[import-not-found]
-
-        tempo, _ = librosa.beat.beat_track(y=mono.astype(np.float32), sr=sr)
-        bpm_val = float(np.atleast_1d(tempo)[0])
+    Isolating librosa prevents a corrupted numba JIT cache from segfaulting the
+    long-running MCP server process. Returns None on any crash or timeout so the
+    caller can fall back cleanly to the pure-SciPy estimator.
+    """
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".npy", delete=False) as tf:
+            tmp_path = Path(tf.name)
+        np.save(str(tmp_path), mono.astype(np.float32))
+        script = (
+            "import sys, numpy as np, librosa; "
+            "y = np.load(sys.argv[1]); sr = int(sys.argv[2]); "
+            "tempo, _ = librosa.beat.beat_track(y=y, sr=sr); "
+            "print(float(np.atleast_1d(tempo)[0]))"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(tmp_path), str(sr)],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        if not lines:
+            return None
+        bpm_val = float(lines[-1])
         return round(bpm_val, 1) if bpm_val > 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
+
+def _estimate_bpm_scipy(mono: np.ndarray, sr: int) -> float | None:
+    """Pure-SciPy spectral-flux onset envelope + autocorrelation tempo estimator."""
     hop = 512
     nperseg = 1024
     _, _, zxx = signal.stft(mono, fs=sr, nperseg=nperseg, noverlap=nperseg - hop)
@@ -383,6 +413,19 @@ def _estimate_bpm(mono: np.ndarray, sr: int) -> float | None:
     best_lag = min_lag + best_idx
     bpm = 60.0 * fps / best_lag
     return round(float(bpm), 1)
+
+
+def _estimate_bpm(mono: np.ndarray, sr: int) -> float | None:
+    """Estimate tempo via isolated librosa subprocess (if installed) with SciPy fallback."""
+    if len(mono) < sr * 2:
+        return None
+
+    if _has_module("librosa"):
+        bpm = _estimate_bpm_librosa_subprocess(mono, sr)
+        if bpm is not None:
+            return bpm
+
+    return _estimate_bpm_scipy(mono, sr)
 
 
 def _estimate_key(mono: np.ndarray, sr: int) -> tuple[str | None, float | None]:
@@ -557,13 +600,13 @@ def transcribe_audio_to_midi(
     if not resolved.exists():
         raise FileNotFoundError(f"Audio file not found: {resolved}")
 
-    if importlib.util.find_spec("basic_pitch") is None:
+    if not _has_module("basic_pitch"):
         return {
             "ok": False,
             "error": (
                 "Optional package 'basic-pitch' is not installed. "
-                "Install it in a Python 3.10–3.12 env with `pip install basic-pitch` "
-                "to enable polyphonic audio-to-MIDI transcription."
+                "On macOS Apple Silicon / Python 3.12, install with ONNX Runtime: "
+                "`pip install '.[transcribe-onnx]' && pip install --no-deps basic-pitch==0.4.0`."
             ),
             "file_path": str(resolved),
         }
